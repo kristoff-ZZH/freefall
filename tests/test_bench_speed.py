@@ -5,7 +5,9 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
+import random
 import socket
 import sys
 from pathlib import Path
@@ -317,6 +319,66 @@ def test_the_fuller_fixture_opens_results_and_its_menu(bench):
     plain = bench.BenchFixture()
     assert [e["n"] for e in plain.elements()] == [1, 2, 3]  # the other scenarios' table is unchanged
     assert plain.render()[:2] == b"\xff\xd8" and plain.capture_ms and plain.encode_ms
+
+
+def test_heartbeat_and_ax_show_only_rendered_commands(bench, tmp_path, monkeypatch):
+    from websockets.asyncio.server import serve
+
+    sc = bench.LOOP_SCENARIOS["loop-menu"]
+    a = args(tmp_path, endpoint="release:0", render_ms=200, ax_ms=100, exec_ms=0)
+    frames, tables = [], []
+
+    async def run():
+        heartbeat, render, ax = (asyncio.Semaphore(0) for _ in range(3))
+        delays = {1.0: heartbeat, a.render_ms / 1000: render, a.ax_ms / 1000: ax}
+
+        async def wait(delay):
+            if delay in delays:
+                await delays[delay].acquire()
+            else:
+                await asyncio.sleep(0)
+
+        monkeypatch.setattr(bench, "asyncio", SimpleNamespace(**dict(vars(asyncio), sleep=wait)))
+
+        async def server(ws):
+            async for raw in ws:
+                if isinstance(raw, bytes):
+                    if raw[0] == 1:
+                        frames.append(raw[bench.HEADER.size :])
+                    continue
+                msg = json.loads(raw)
+                if msg["type"] == "session.create":
+                    await ws.send(json.dumps(dict(type="session.created", data={})))
+                elif msg["type"] == "input.audio.end":
+                    cmds = [dict(line=f"press #{n}", cmd_id=str(n)) for n in (8, 10)]
+                    await ws.send(json.dumps(dict(type="computer.commands", data=dict(cmds=cmds))))
+                elif msg["type"] == "computer.command.results" and msg["data"]["results"][0]["cmd_id"] == "10":
+                    heartbeat.release()
+                elif msg["type"] == "media.frame.meta" and len(frames) >= 2:
+                    ax.release()
+                elif msg["type"] == "ax.elements":
+                    tables.append(msg["data"])
+                    if len(tables) < 3:
+                        render.release()
+                    elif len(tables) == 3:
+                        ax.release()
+                    else:
+                        await ws.send(
+                            json.dumps(dict(type="task.updated", data=dict(state="done", title=sc.transcript)))
+                        )
+                        return
+
+        async with serve(server, "127.0.0.1", a.port):
+            return await bench.one_run(a.port, sc, b"", 0, a, random.Random(1))
+
+    result = asyncio.run(run())
+    assert result["ok"] and result["acted"] == ["press #8", "press #10"]
+    assert len(result["capture_ms"]) == len(result["encode_ms"]) == len(frames) == 4
+    assert frames[0] == frames[1] and len(set(frames)) == 3
+    assert [table["frame_seq"] for table in tables] == [1, 2, 3, 4]
+    assert tables[1]["unchanged"]
+    assert any(e.get("title") == "Archive" for e in tables[2]["elements"])
+    assert any(e.get("value") == "Archive from the menu" for e in tables[3]["elements"])
 
 
 def test_the_stand_in_verifier_judges_the_frame_it_is_given(bench):

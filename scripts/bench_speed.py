@@ -61,7 +61,6 @@ import subprocess
 import sys
 import time
 import uuid
-from collections import deque
 from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
@@ -651,7 +650,6 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
     fx = BenchFixture(full=sc.name in LOOPISH)
     fx.busy = args.busy_screen
     visible = copy(fx)
-    pending: deque[BenchFixture] = deque()
     shown: dict[int, bool] = {}  # frame seq -> the goal as that frame shows it
     if fx.full:
         JUDGE["goal"] = lambda seqs: shown_goal(shown, seqs)
@@ -729,7 +727,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         async def later_frame():
             nonlocal visible
             await asyncio.sleep(args.render_ms / 1000)
-            visible = pending.popleft()
+            visible = copy(fx)
             await frame([0, 0, W, H // 2])
 
         async def speak():
@@ -830,7 +828,6 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                                 mark("action")
                                 acted.append(c["line"])
                             if changed:
-                                pending.append(copy(fx))
                                 spawn(later_frame())
                     if kind == "confirm.request":
                         await event("confirm.reply", confirm_id=data["confirm_id"], approved=True)

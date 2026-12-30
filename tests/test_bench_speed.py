@@ -324,7 +324,7 @@ def test_the_fuller_fixture_opens_results_and_its_menu(bench):
 def test_heartbeat_and_ax_show_only_rendered_commands(bench, tmp_path, monkeypatch):
     from websockets.asyncio.server import serve
 
-    sc = bench.LOOP_SCENARIOS["loop-menu"]
+    sc = bench.LOOP_SCENARIOS["loop-search"]
     a = args(tmp_path, endpoint="release:0", render_ms=200, ax_ms=100, exec_ms=0)
     frames, tables = [], []
 
@@ -350,9 +350,9 @@ def test_heartbeat_and_ax_show_only_rendered_commands(bench, tmp_path, monkeypat
                 if msg["type"] == "session.create":
                     await ws.send(json.dumps(dict(type="session.created", data={})))
                 elif msg["type"] == "input.audio.end":
-                    cmds = [dict(line=f"press #{n}", cmd_id=str(n)) for n in (8, 10)]
+                    cmds = [dict(line='type #1 "Jev"', cmd_id="type"), dict(line="press #2", cmd_id="search")]
                     await ws.send(json.dumps(dict(type="computer.commands", data=dict(cmds=cmds))))
-                elif msg["type"] == "computer.command.results" and msg["data"]["results"][0]["cmd_id"] == "10":
+                elif msg["type"] == "computer.command.results" and msg["data"]["results"][0]["cmd_id"] == "search":
                     heartbeat.release()
                 elif msg["type"] == "media.frame.meta" and len(frames) >= 2:
                     ax.release()
@@ -368,17 +368,18 @@ def test_heartbeat_and_ax_show_only_rendered_commands(bench, tmp_path, monkeypat
                         )
                         return
 
-        async with serve(server, "127.0.0.1", a.port):
+        async with asyncio.timeout(10), serve(server, "127.0.0.1", a.port):
             return await bench.one_run(a.port, sc, b"", 0, a, random.Random(1))
 
     result = asyncio.run(run())
-    assert result["ok"] and result["acted"] == ["press #8", "press #10"]
+    assert result["ok"] and result["acted"] == ['type #1 "Jev"', "press #2"]
     assert len(result["capture_ms"]) == len(result["encode_ms"]) == len(frames) == 4
-    assert frames[0] == frames[1] and len(set(frames)) == 3
+    assert frames[0] == frames[1] != frames[2] == frames[3]
     assert [table["frame_seq"] for table in tables] == [1, 2, 3, 4]
     assert tables[1]["unchanged"]
-    assert any(e.get("title") == "Archive" for e in tables[2]["elements"])
-    assert any(e.get("value") == "Archive from the menu" for e in tables[3]["elements"])
+    assert all(e["id"] != "result-2" for e in tables[0]["elements"])
+    assert any(e["id"] == "result-2" for e in tables[2]["elements"])
+    assert tables[3]["unchanged"]
 
 
 def test_the_stand_in_verifier_judges_the_frame_it_is_given(bench):

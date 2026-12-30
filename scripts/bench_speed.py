@@ -61,6 +61,8 @@ import subprocess
 import sys
 import time
 import uuid
+from collections import deque
+from copy import copy
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -648,6 +650,8 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
 
     fx = BenchFixture(full=sc.name in LOOPISH)
     fx.busy = args.busy_screen
+    visible = copy(fx)
+    pending: deque[BenchFixture] = deque()
     shown: dict[int, bool] = {}  # frame seq -> the goal as that frame shows it
     if fx.full:
         JUDGE["goal"] = lambda seqs: shown_goal(shown, seqs)
@@ -674,9 +678,8 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
 
         last_table: list = [None, None]
 
-        async def send_table(frame_seq):
+        async def send_table(frame_seq, els):
             await asyncio.sleep(args.ax_ms / 1000)
-            els = fx.elements()
             if els == last_table[1]:
                 await event("ax.elements", table=last_table[0], frame_seq=frame_seq, frame=[W, H], unchanged=True)
                 return
@@ -686,12 +689,17 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
         async def frame(changed):
             nonlocal seq
             seq += 1
-            jpeg = fx.render()
-            if fx.full:
-                shown[seq] = fx.goal(sc.expect)
-            await ws.send(HEADER.pack(1, time.monotonic() - t0, seq) + jpeg)
-            await event("media.frame.meta", seq=seq, width=W, height=H, display=1, scale=2.0, changed_rect=changed)
-            spawn(send_table(seq))
+            frame_seq = seq
+            visible.tick = fx.tick
+            jpeg = visible.render()
+            els = visible.elements()
+            if visible.full:
+                shown[frame_seq] = visible.goal(sc.expect)
+            await ws.send(HEADER.pack(1, time.monotonic() - t0, frame_seq) + jpeg)
+            await event(
+                "media.frame.meta", seq=frame_seq, width=W, height=H, display=1, scale=2.0, changed_rect=changed
+            )
+            spawn(send_table(frame_seq, els))
 
         background: set[asyncio.Task] = set()
 
@@ -719,7 +727,9 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                 await frame([BANNER[0], BANNER[1], BANNER[2] - BANNER[0], BANNER[3] - BANNER[1]])
 
         async def later_frame():
+            nonlocal visible
             await asyncio.sleep(args.render_ms / 1000)
+            visible = pending.popleft()
             await frame([0, 0, W, H // 2])
 
         async def speak():
@@ -820,6 +830,7 @@ async def one_run(port: int, sc: Scenario, pcm: bytes, speech_end_s: float, args
                                 mark("action")
                                 acted.append(c["line"])
                             if changed:
+                                pending.append(copy(fx))
                                 spawn(later_frame())
                     if kind == "confirm.request":
                         await event("confirm.reply", confirm_id=data["confirm_id"], approved=True)
